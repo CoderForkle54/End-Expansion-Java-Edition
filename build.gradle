@@ -1,0 +1,166 @@
+plugins {
+    id 'eclipse'
+    id 'idea'
+    id 'java'
+    id 'maven-publish'
+    id 'net.minecraftforge.gradle' version '[7.0,8)'
+    // Required on all versions which use SRG maps at runtime (1.20.1 and older).
+    id 'net.minecraftforge.renamer' version '1.1.8+'
+}
+
+version = mod_version
+group = mod_group_id
+
+base.archivesName = mod_id
+
+// Forge ships Java 17 to end users on 1.20.1, so target Java 17.
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+
+println "Java: ${providers.systemProperty('java.version').get()}, " +
+        "JVM: ${providers.systemProperty('java.vm.version').get()} (${providers.systemProperty('java.vendor').get()}), " +
+        "Arch: ${providers.systemProperty('os.arch').get()}"
+
+minecraft {
+    mappings channel: mapping_channel, version: mapping_version
+
+    // Access Transformer files are auto-detected at META-INF/accesstransformer.cfg,
+    // or declare explicitly: accessTransformer = true
+
+    runs {
+        configureEach {
+            workingDir.convention layout.projectDirectory.dir('run')
+
+            //systemProperty 'forge.logging.markers', 'REGISTRIES'
+            //systemProperty 'forge.logging.console.level', 'debug'
+
+            // Only needed if YOUR mod has its own mixin config (see the renamer block below).
+            //args "-mixin.config=${mod_id}.mixins.json"
+
+            // Mixin refmap remapping is now handled by the renamer plugin, not by mixin.env.* properties.
+        }
+
+        register('client') {
+            systemProperty 'forge.enabledGameTestNamespaces', mod_id
+        }
+
+        register('server') {
+            systemProperty 'forge.enabledGameTestNamespaces', mod_id
+            args '--nogui'
+        }
+
+        register('gameTestServer') {
+            systemProperty 'forge.enabledGameTestNamespaces', mod_id
+        }
+
+        register('data') {
+            workingDir = layout.projectDirectory.dir('run-data')
+            args '--mod', mod_id, '--all', '--output', layout.projectDirectory.dir('src/generated/resources'), '--existing', layout.projectDirectory.dir('src/main/resources')
+        }
+    }
+}
+
+sourceSets.main.resources { srcDir 'src/generated/resources' }
+
+repositories {
+    minecraft.mavenizer(it)
+    maven fg.forgeMaven
+    maven fg.minecraftLibsMaven
+
+    maven {
+        name = 'GeckoLib'
+        url 'https://dl.cloudsmith.io/public/geckolib3/geckolib/maven/'
+        content {
+            includeGroupByRegex "software\\.bernie.*"
+            includeGroup "com.eliotlash.mclib"
+        }
+    }
+    maven {
+        name = 'CurseMaven'
+        url 'https://cursemaven.com'
+        content { includeGroup 'curse.maven' }
+    }
+    maven {
+        name = 'Modrinth'
+        url = 'https://api.modrinth.com/maven'
+        content { includeGroup 'maven.modrinth' }
+    }
+}
+
+dependencies {
+    // Minecraft/Forge itself
+    implementation minecraft.dependency("net.minecraftforge:forge:$minecraft_version-$forge_version")
+
+    // GeckoLib 4 for 1.20.1 (SRG-named). When ForgeGradle is applied, renamer.dependency()
+    // already defaults mixins/refmap remapping, access transformers, reverse and naiveSrg
+    // to true — no extra closure is needed (and setting them explicitly fails on renamer 1.1.8).
+    implementation renamer.dependency("software.bernie.geckolib:geckolib-forge-$minecraft_version:$geckolib_version")
+
+    // Other 3rd-party mods, deobfuscated from SRG to your mappings (replaces fg.deobf).
+    // implementation renamer.dependency('curse.maven:project-123456:789012')
+    // implementation renamer.dependency('maven.modrinth:projectid:versionid')
+}
+
+tasks.named('processResources', ProcessResources) {
+    var replaceProperties = [
+            minecraft_version: minecraft_version, minecraft_version_range: minecraft_version_range,
+            forge_version: forge_version, forge_version_range: forge_version_range,
+            loader_version_range: loader_version_range,
+            mod_id: mod_id, mod_name: mod_name, mod_license: mod_license, mod_version: mod_version,
+            mod_authors: mod_authors, mod_description: mod_description,
+    ]
+    inputs.property('replaceProperties', replaceProperties)
+
+    filesMatching(['META-INF/mods.toml', 'pack.mcmeta']) {
+        expand replaceProperties
+    }
+}
+
+tasks.named('jar', Jar) {
+    manifest {
+        attributes([
+                'Specification-Title'     : mod_id,
+                'Specification-Vendor'    : mod_authors,
+                'Specification-Version'   : '1',
+                'Implementation-Title'    : project.name,
+                'Implementation-Version'  : project.jar.archiveVersion,
+                'Implementation-Vendor'   : mod_authors
+        ])
+    }
+    // Development/library artifact; does not launch in production.
+    // Output: <name>-<version>-unobfuscated.jar
+    archiveClassifier = 'unobfuscated'
+}
+
+// Default mapping for every renamer task: SRG for runtime.
+renamer.mappings.from minecraft.dependency.toSrgFile
+
+// If YOUR OWN mod has a mixin config, uncomment this and the jar block below,
+// add the annotation processor, and remove the comment on the mixin.config arg above.
+//renamer.enableMixinRefmaps {
+//    config "${mod_id}.mixins.json"
+//    refMap "${mod_id}.refmap.json"
+//}
+
+// Creates the 'renameJar' task: the jar that actually ships.
+renamer.classes(tasks.named('jar', Jar)) {
+    archiveClassifier = ''
+    // Uncomment if your own mod uses the mixin annotation processor.
+    // mappings renamer.mixin.generatedMappings
+}
+
+publishing {
+    repositories {
+        maven { url = layout.projectDirectory.dir('repo').asFile.toURI() }
+    }
+
+    publications.register('mavenJava', MavenPublication) {
+        from components.java
+        artifact renameJar
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+idea.module { downloadJavadoc = downloadSources = true }
